@@ -45,9 +45,10 @@
 //! ## Management UI page (embedded panel)
 //!
 //! The plugin also *serves its own* management page — a small static site of
-//! HTML ([`ADMIN_HTML`]) plus two same-origin assets, the stylesheet
-//! ([`ADMIN_CSS`], at `/plugin-api/v1/admin.css`) and the script
-//! ([`ADMIN_JS`], at `/plugin-api/v1/admin.js`), served at
+//! HTML ([`ADMIN_HTML`]) plus three same-origin assets, the stylesheet
+//! ([`ADMIN_CSS`], at `/plugin-api/v1/admin.css`), the script
+//! ([`ADMIN_JS`], at `/plugin-api/v1/admin.js`) and the theme boot stamp
+//! ([`ADMIN_THEME_JS`], at `/plugin-api/v1/admin-theme.js`), served at
 //! `GET /plugin-api/v1/admin`. The page links the assets rather than inlining
 //! them, so it loads under a strict `script-src 'self'; style-src 'self'` CSP
 //! (no `'unsafe-inline'`). It is declared as a `ui_panels` entry in the
@@ -59,7 +60,7 @@
 //! the host app's cookies/JWT, cannot use `localStorage`, and its `fetch`
 //! calls back to `/plugin-api/*` are **cross-origin**. (The `'self'` CSP still
 //! matches the page's *response-URL* origin, so the linked same-origin
-//! `admin.css`/`admin.js` load fine — only scripting is opaque-origin.) Two
+//! static assets load fine — only scripting is opaque-origin.) Two
 //! consequences this plugin handles: (1) every response carries permissive
 //! CORS headers and an `OPTIONS /plugin-api/v1/*` catch-all answers the
 //! browser's preflight ([`preflight`]); (2) the page asks the operator to
@@ -114,12 +115,13 @@ unsafe extern "C" {
 const ROUTES: &[&str] = &[
     "GET /plugin-api/v1/health",
     // The self-served management UI page (declared as a ui_panel below) and
-    // its two same-origin assets. CSS/JS are separate routes (not inlined) so
+    // its three same-origin assets. CSS/JS are separate routes (not inlined) so
     // they load under a strict `script-src 'self' / style-src 'self'` CSP,
     // which forbids inline `<script>`/`<style>`.
     "GET /plugin-api/v1/admin",
     "GET /plugin-api/v1/admin.css",
     "GET /plugin-api/v1/admin.js",
+    "GET /plugin-api/v1/admin-theme.js",
     "GET /plugin-api/v1/projects",
     "GET /plugin-api/v1/cards",
     "POST /plugin-api/v1/cards",
@@ -335,6 +337,9 @@ fn serve_http(payload: serde_json::Value) -> String {
         ("GET", "/plugin-api/v1/admin.css") => admin_asset("text/css; charset=utf-8", ADMIN_CSS),
         ("GET", "/plugin-api/v1/admin.js") => {
             admin_asset("text/javascript; charset=utf-8", ADMIN_JS)
+        }
+        ("GET", "/plugin-api/v1/admin-theme.js") => {
+            admin_asset("text/javascript; charset=utf-8", ADMIN_THEME_JS)
         }
 
         ("GET", "/plugin-api/v1/projects") => guard(&req, SCOPE_READ, |_| list_projects()),
@@ -1065,8 +1070,9 @@ pub fn shutdown() -> FnResult<String> {
 
 /// The management UI page markup served at `GET /plugin-api/v1/admin`.
 ///
-/// Markup only — the stylesheet ([`ADMIN_CSS`]) and script ([`ADMIN_JS`]) are
-/// linked as same-origin assets (`admin.css` / `admin.js`, resolved relative
+/// Markup only — the stylesheet ([`ADMIN_CSS`]), script ([`ADMIN_JS`]) and
+/// theme boot stamp ([`ADMIN_THEME_JS`]) are linked as same-origin assets
+/// (`admin.css` / `admin.js` / `admin-theme.js`, resolved relative
 /// to this page's path) rather than inlined, so the page loads under the
 /// strict `script-src 'self'; style-src 'self'` CSP from [`admin_page`] with
 /// no `'unsafe-inline'`. The script keeps the operator's admin key in memory
@@ -1079,6 +1085,7 @@ const ADMIN_HTML: &str = r##"<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Peckboard API Keys</title>
+<script src="admin-theme.js"></script>
 <link rel="stylesheet" href="admin.css">
 </head>
 <body>
@@ -1140,8 +1147,13 @@ const ADMIN_HTML: &str = r##"<!doctype html>
 "##;
 
 /// The management page's stylesheet, served verbatim at
-/// `GET /plugin-api/v1/admin.css` (linked by [`ADMIN_HTML`]).
-const ADMIN_CSS: &str = r##":root{--bg:#0f1115;--panel:#1a1d24;--border:#2a2f3a;--fg:#e6e9ef;--muted:#9aa3b2;--accent:#4f8cff;--danger:#e5534b;--ok:#3fb950}
+/// `GET /plugin-api/v1/admin.css` (linked by [`ADMIN_HTML`]). All colors are
+/// custom properties: light is the default, the dark palette applies via an
+/// explicit `<html data-theme="dark">` stamp (see [`ADMIN_THEME_JS`]) or,
+/// absent a stamp, via `prefers-color-scheme`.
+const ADMIN_CSS: &str = r##":root{--bg:#f5f6f8;--panel:#ffffff;--input-bg:#ffffff;--btn-bg:#eef1f5;--border:#d7dce4;--fg:#1a1f2b;--muted:#5a6472;--accent:#2563eb;--accent-fg:#ffffff;--danger:#b42318;--danger-bg:rgba(180,35,24,.08);--ok:#1a7f37;--ok-bg:rgba(26,127,55,.08);--secret-bg:rgba(26,127,55,.05);color-scheme:light}
+:root[data-theme="dark"]{--bg:#0f1115;--panel:#1a1d24;--input-bg:#0c0e12;--btn-bg:#222734;--border:#2a2f3a;--fg:#e6e9ef;--muted:#9aa3b2;--accent:#4f8cff;--accent-fg:#ffffff;--danger:#e5534b;--danger-bg:rgba(229,83,75,.15);--ok:#3fb950;--ok-bg:rgba(63,185,80,.12);--secret-bg:rgba(63,185,80,.08);color-scheme:dark}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0f1115;--panel:#1a1d24;--input-bg:#0c0e12;--btn-bg:#222734;--border:#2a2f3a;--fg:#e6e9ef;--muted:#9aa3b2;--accent:#4f8cff;--accent-fg:#ffffff;--danger:#e5534b;--danger-bg:rgba(229,83,75,.15);--ok:#3fb950;--ok-bg:rgba(63,185,80,.12);--secret-bg:rgba(63,185,80,.08);color-scheme:dark}}
 *{box-sizing:border-box}
 html,body{margin:0}
 body{font:14px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--fg);padding:16px}
@@ -1150,11 +1162,11 @@ h2{font-size:15px;margin:0 0 12px}
 .sub{color:var(--muted);margin:0 0 16px}
 .card{background:var(--panel);border:1px solid var(--border);border-radius:8px;padding:16px;margin-bottom:16px}
 label{display:block;font-size:12px;color:var(--muted);margin-bottom:4px}
-input[type=text],input[type=password]{width:100%;padding:8px 10px;background:#0c0e12;border:1px solid var(--border);border-radius:6px;color:var(--fg);font:inherit}
+input[type=text],input[type=password]{width:100%;padding:8px 10px;background:var(--input-bg);border:1px solid var(--border);border-radius:6px;color:var(--fg);font:inherit}
 .row{display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap}
 .row>div{flex:1;min-width:160px}
-button{padding:8px 14px;border:1px solid var(--border);border-radius:6px;background:#222734;color:var(--fg);font:inherit;cursor:pointer}
-button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+button{padding:8px 14px;border:1px solid var(--border);border-radius:6px;background:var(--btn-bg);color:var(--fg);font:inherit;cursor:pointer}
+button.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-fg)}
 button.danger{background:transparent;border-color:var(--danger);color:var(--danger)}
 button:disabled{opacity:.5;cursor:not-allowed}
 table{width:100%;border-collapse:collapse;margin-top:8px}
@@ -1163,11 +1175,11 @@ th{color:var(--muted);font-weight:600;font-size:11px;text-transform:uppercase;le
 code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px}
 .scopes span{display:inline-block;padding:1px 6px;border:1px solid var(--border);border-radius:4px;margin-right:4px;font-size:11px}
 .status{padding:8px 10px;border-radius:6px;margin-top:8px;font-size:13px;display:none}
-.status.err{display:block;background:rgba(229,83,75,.15);border:1px solid var(--danger)}
-.status.ok{display:block;background:rgba(63,185,80,.12);border:1px solid var(--ok)}
+.status.err{display:block;background:var(--danger-bg);border:1px solid var(--danger)}
+.status.ok{display:block;background:var(--ok-bg);border:1px solid var(--ok)}
 .checks{display:flex;gap:14px;flex-wrap:wrap;margin:4px 0 12px}
 .checks label{display:flex;align-items:center;gap:6px;color:var(--fg);font-size:13px;margin:0}
-.secret-box{margin-top:12px;padding:12px;border:1px dashed var(--ok);border-radius:6px;background:rgba(63,185,80,.08)}
+.secret-box{margin-top:12px;padding:12px;border:1px dashed var(--ok);border-radius:6px;background:var(--secret-bg)}
 .secret-box .warn{color:var(--muted);font-size:12px;margin:6px 0 0}
 .muted{color:var(--muted)}
 .hint{margin:8px 0 0;font-size:12px}
@@ -1176,6 +1188,20 @@ code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px}
 .mt10{margin-top:10px}
 .row-center{align-items:center}
 .h2-flush{margin:0;flex:1}
+"##;
+
+/// Theme boot stamp, served at `GET /plugin-api/v1/admin-theme.js` and loaded
+/// as a blocking classic script in [`ADMIN_HTML`]'s `<head>` — external, not
+/// inline, because the page's CSP has no `'unsafe-inline'`; a head script
+/// still runs before first paint. Copies an explicit `?theme=light|dark` from
+/// the iframe URL onto `<html data-theme>`, which wins over the OS
+/// `prefers-color-scheme`; with no param the media query in [`ADMIN_CSS`]
+/// decides.
+const ADMIN_THEME_JS: &str = r##"(function(){
+  "use strict";
+  var t = new URLSearchParams(location.search).get("theme");
+  if (t === "dark" || t === "light") document.documentElement.dataset.theme = t;
+})();
 "##;
 
 /// The management page's behaviour, served verbatim at
