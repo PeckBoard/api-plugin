@@ -282,8 +282,8 @@ fn guard(
 
 /// Resolve the API key a request presents, if any, to an [`Identity`].
 ///
+/// The key may be presented as `Authorization: Bearer <key>` or `X-API-Key:
 /// <key>`. The `bootstrap_admin_key` setting (plaintext) is checked first and
-/// <key>`. The config `bootstrap_admin_key` (plaintext) is checked first and
 /// grants full `[read, write, admin]`; otherwise the presented key is hashed
 /// and matched against the managed set's stored hashes. Returns `None` when
 /// no key is presented or it matches nothing. Comparisons are constant time
