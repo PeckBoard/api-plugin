@@ -1,0 +1,53 @@
+{
+  "id": "api",
+  "name": "Public API",
+  "version": "1.0.0",
+  "description": "Public, API-key-authenticated HTTP surface for Peckboard, served as a WASM plugin.",
+  "concurrency": 1,
+  "capabilities": ["settings", "secrets", "cards", "projects"],
+  "hooks": ["http.request.before"],
+  "secrets": ["bootstrap_admin_key"],
+  "settings": [
+    {
+      "id": "bootstrap_admin_key",
+      "label": "Bootstrap admin key",
+      "type": "string",
+      "secret": true,
+      "description": "Optional break-glass key with the read, write and admin scopes on /plugin-api/v1. Paste it on the API Keys page to create managed keys, then clear it. Formerly bootstrap_admin_key in config.json."
+    },
+    {
+      "id": "managed_keys",
+      "label": "Managed API keys",
+      "type": "text",
+      "plugin_writable": true,
+      "hidden": true,
+      "description": "The managed key set (ids, labels, scopes, SHA-256 hashes), written by the plugin. Manage keys on the API Keys page."
+    }
+  ],
+  "routes": {
+    "public": [
+      { "method": "GET", "path": "/plugin-api/v1/health" },
+      { "method": "GET", "path": "/plugin-api/v1/admin" },
+      { "method": "GET", "path": "/plugin-api/v1/admin.css" },
+      { "method": "GET", "path": "/plugin-api/v1/admin.js" },
+      { "method": "GET", "path": "/plugin-api/v1/admin-theme.js" },
+      { "method": "GET", "path": "/plugin-api/v1/projects" },
+      { "method": "GET", "path": "/plugin-api/v1/cards" },
+      { "method": "POST", "path": "/plugin-api/v1/cards" },
+      { "method": "GET", "path": "/plugin-api/v1/keys" },
+      { "method": "POST", "path": "/plugin-api/v1/keys" },
+      { "method": "DELETE", "path": "/plugin-api/v1/keys/:id" },
+      { "method": "OPTIONS", "path": "/plugin-api/v1/*rest" }
+    ]
+  },
+  "ui": {
+    "items": [
+      {
+        "kind": "panel",
+        "id": "api-keys",
+        "title": "API Keys",
+        "path": "/plugin-api/v1/admin"
+      }
+    ]
+  }
+}

@@ -1,46 +1,43 @@
-//! Peckboard public API plugin (WASM / Extism).
+//! Peckboard public API plugin (WebAssembly component).
 //!
-//! This crate compiles to a `wasm32-unknown-unknown` Extism plugin that owns a
-//! public, API-key-authenticated HTTP surface mounted by Peckboard core under
-//! `/plugin-api/*`. Core does **no** authentication for that prefix — this
-//! plugin owns auth (scoped API keys) and dispatch end to end. See
-//! `peckboard/docs/architecture/plugins.md` ("HTTP Route Hooks").
+//! This crate compiles to a `wasm32-wasip2` component (Peckboard plugin SDK)
+//! that owns a public, API-key-authenticated HTTP surface mounted by Peckboard
+//! core under `/plugin-api/*`. Core does **no** authentication for that prefix
+//! — this plugin owns auth (scoped API keys) and dispatch end to end.
 //!
 //! ## Plugin interface
 //!
-//! Core expects four exports (`peckboard/src/plugin/manager.rs`):
-//!
-//! - `manifest` — declares the hooks handled and the `http_routes` owned.
-//! - `init` — called once on load with the plugin's `config` block from
-//!   `<dataDir>/config.json` (the `plugins.api.config` object); parses API
-//!   keys + scopes and stores them. Returns an `{"ok": ...}` envelope.
-//! - `handle` — called per hook with `{ "hook", "payload" }`; returns a
-//!   `Verdict`. For `http.request.before` the payload is the request and the
-//!   returned `Verdict::Allow` payload is the full HTTP response.
-//! - `shutdown` — teardown hook; no-op here.
+//! `manifest.json` (packed into the component by `peck-plugin pack`) declares
+//! the hook `http.request.before`, the public routes (method + path patterns;
+//! core only dispatches a request whose method and path match one), the
+//! settings, the API Keys panel and the capabilities. The component exports
+//! `handle`: for `http.request.before` the payload is the request and the
+//! returned `Verdict::Allow` payload is the full HTTP response. There is no
+//! setup or teardown, and `setup` no longer receives `config.json` values.
 //!
 //! ## Auth model
 //!
-//! Every endpoint except `GET /plugin-api/v1/health` requires a valid API key,
-//! presented either as `Authorization: Bearer <key>` or `X-API-Key: <key>`. A
-//! missing/unknown key is `401`; a known key lacking the route's required
-//! scope (`read` / `write` / `admin`) is `403`. Keys are compared in constant
-//! time and never logged.
+//! Every endpoint except `GET /plugin-api/v1/health` and the admin page's
+//! static files requires a valid API key, presented either as
+//! `Authorization: Bearer <key>` or `X-API-Key: <key>`. A missing/unknown key
+//! is `401`; a known key lacking the route's required scope (`read` / `write`
+//! / `admin`) is `403`. Keys are compared in constant time and never logged.
 //!
 //! ## Key management (runtime, persisted)
 //!
-//! Keys are no longer static config — they are a *managed set* persisted via
-//! the plugin self-storage host functions under the setting key
-//! [`SETTING_KEYS`]. On first run the managed set is **seeded** from the
-//! `keys` in the plugin config (so existing config keys keep working); after
-//! that, config `keys` no longer change the live set. Secrets are stored
-//! **hashed** (SHA-256) — the plaintext is shown exactly once, on create, and
-//! otherwise only as a short non-secret prefix.
+//! Keys are a *managed set* persisted in the plugin's own setting
+//! [`SETTING_KEYS`] (`managed_keys`, declared `plugin_writable` and `hidden`:
+//! the plugin writes it, the Settings form does not show it). Secrets are
+//! stored **hashed** (SHA-256) — the plaintext is shown exactly once, on
+//! create, and otherwise only as a short non-secret prefix. An unset store is
+//! an empty set.
 //!
 //! The management surface lives under `/plugin-api/v1/keys` and requires the
-//! `admin` scope (a plain `read`/`write` key cannot manage keys). A config
-//! `bootstrap_admin_key` is an always-valid break-glass that grants full
-//! `[read, write, admin]`, so an operator can never lock themselves out.
+//! `admin` scope (a plain `read`/`write` key cannot manage keys). The secret
+//! setting [`SETTING_BOOTSTRAP`] (`bootstrap_admin_key`, set by an operator in
+//! Settings) is an always-valid break-glass that grants full
+//! `[read, write, admin]`, so an operator can never lock themselves out. It
+//! used to come from `config.json`; components no longer read that file.
 //!
 //! ## Management UI page (embedded panel)
 //!
@@ -51,9 +48,9 @@
 //! ([`ADMIN_THEME_JS`], at `/plugin-api/v1/admin-theme.js`), served at
 //! `GET /plugin-api/v1/admin`. The page links the assets rather than inlining
 //! them, so it loads under a strict `script-src 'self'; style-src 'self'` CSP
-//! (no `'unsafe-inline'`). It is declared as a `ui_panels` entry in the
-//! [`manifest`], so Peckboard lists it as a link in the **user dropdown menu**
-//! and embeds it in a sandboxed iframe.
+//! (no `'unsafe-inline'`). It is declared as a `ui.items` entry of kind
+//! `panel`, so Peckboard lists it as a link in the **user dropdown menu** and
+//! embeds it in a sandboxed iframe (core adds its own plugin-page CSP).
 //!
 //! That iframe is sandboxed **without** `allow-same-origin` and core forwards
 //! no host session, so the page runs with an *opaque* origin: it cannot read
@@ -68,72 +65,23 @@
 //! authorize the `/plugin-api/v1/keys` calls. CORS is open (`*`) but
 //! credential-free, so it cannot leak the host session — a caller still needs
 //! a valid key.
+//!
+//! ## Host functions
+//!
+//! Through `peckboard_plugin_sdk::host`: `list-projects` (capability
+//! `projects`), `list-cards` / `create-card` (`cards`),
+//! `get-plugin-setting` / `set-plugin-setting` (`settings`; reading the
+//! bootstrap key also needs `secrets`). They are generic and **not**
+//! scope-aware — scope enforcement is this plugin's job. Randomness comes
+//! from `wasi:random` (`getrandom`), the time from `wasi:clocks`.
+
+#![cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 
 use std::collections::BTreeMap;
-use std::sync::Mutex;
 
-use extism_pdk::*;
+use peckboard_plugin_sdk::host;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-
-/// Data-access host functions provided by Peckboard core
-/// (`peckboard/src/plugin/host.rs`). Each is JSON-string-in / JSON-string-out
-/// and returns an `{"error": "..."}` envelope instead of trapping. They are
-/// generic and **not** scope-aware — scope enforcement is this plugin's job.
-/// The `*_plugin_setting` functions are namespaced by core to this plugin's
-/// own id, giving the plugin durable private storage for its managed key set.
-#[host_fn]
-extern "ExtismHost" {
-    /// `{}` → `{"projects": [...]}`.
-    fn peckboard_list_projects(input: String) -> String;
-    /// `{"project_id"?, "step"?}` → `{"cards": [...]}`.
-    fn peckboard_list_cards(input: String) -> String;
-    /// `{"project_id", "title", ...}` → `{"card": {...}}`.
-    fn peckboard_create_card(input: String) -> String;
-    /// `{"key"}` → `{"value": <json|null>}` (this plugin's own namespace).
-    fn peckboard_get_plugin_setting(input: String) -> String;
-    /// `{"key", "value"}` → `{"ok": true}`; a `null` value deletes the key.
-    fn peckboard_set_plugin_setting(input: String) -> String;
-}
-
-// WASI imports the Extism host provides (core loads plugins with WASI
-// enabled — `Plugin::new(manifest, functions, true)`). The sandbox has no
-// other source of entropy or wall-clock time, so generated key secrets and
-// `created` timestamps come from here. Both return a WASI errno (`0` = ok).
-#[link(wasm_import_module = "wasi_snapshot_preview1")]
-unsafe extern "C" {
-    /// Fill `buf[0..buf_len]` with cryptographically secure random bytes.
-    fn random_get(buf: *mut u8, buf_len: usize) -> i32;
-    /// Write the current time (nanoseconds) for clock `id` to `*time`.
-    /// `id = 0` is the realtime clock.
-    fn clock_time_get(id: u32, precision: u64, time: *mut u64) -> i32;
-}
-
-/// Routes this plugin owns. Each is `"<METHOD> <PATH>"`. Core only dispatches
-/// a request to this plugin when the method+path matches an entry here, so the
-/// dispatch table in [`serve_http`] and this list must stay in sync.
-const ROUTES: &[&str] = &[
-    "GET /plugin-api/v1/health",
-    // The self-served management UI page (declared as a ui_panel below) and
-    // its three same-origin assets. CSS/JS are separate routes (not inlined) so
-    // they load under a strict `script-src 'self' / style-src 'self'` CSP,
-    // which forbids inline `<script>`/`<style>`.
-    "GET /plugin-api/v1/admin",
-    "GET /plugin-api/v1/admin.css",
-    "GET /plugin-api/v1/admin.js",
-    "GET /plugin-api/v1/admin-theme.js",
-    "GET /plugin-api/v1/projects",
-    "GET /plugin-api/v1/cards",
-    "POST /plugin-api/v1/cards",
-    "GET /plugin-api/v1/keys",
-    "POST /plugin-api/v1/keys",
-    "DELETE /plugin-api/v1/keys/:id",
-    // CORS preflight. The admin page is embedded in a sandboxed iframe with an
-    // opaque origin, so its management `fetch`es are cross-origin and the
-    // browser sends an `OPTIONS` preflight first. This catch-all claims every
-    // preflight under our prefix so [`preflight`] can answer it uniformly.
-    "OPTIONS /plugin-api/v1/*rest",
-];
 
 /// Scope required to read data.
 const SCOPE_READ: &str = "read";
@@ -153,19 +101,7 @@ const SETTING_KEYS: &str = "managed_keys";
 /// an operator recognise a Peckboard API key at a glance.
 const KEY_PREFIX: &str = "pba_";
 
-/// A seed API key from config: the plaintext secret and the scopes it grants.
-/// Only used to bootstrap the managed set on first run (see [`seed_keys`]); it
-/// is never the live source of truth after seeding.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct ApiKey {
-    key: String,
-    #[serde(default)]
-    scopes: Vec<String>,
-    #[serde(default)]
-    label: Option<String>,
-}
-
-/// A managed key as persisted in self-storage. The secret itself is **not**
+/// A managed key as persisted in its setting. The secret itself is **not**
 /// stored — only its SHA-256 `hash` (hex) and a non-secret `prefix` for
 /// masked display. `id` is the opaque handle used to revoke it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -195,99 +131,51 @@ impl Identity {
         self.scopes.iter().any(|s| s == scope)
     }
 }
+/// The secret setting holding the break-glass admin key (written only by an
+/// operator through Settings; read with capability `secrets`).
+const SETTING_BOOTSTRAP: &str = "bootstrap_admin_key";
 
-/// Parsed per-plugin config (the `plugins.api.config` object from
-/// `config.json`). `keys` seed the managed set on first run;
-/// `bootstrap_admin_key` is an always-valid break-glass admin secret.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-struct ApiConfig {
-    #[serde(default)]
-    keys: Vec<ApiKey>,
-    #[serde(default)]
-    bootstrap_admin_key: Option<String>,
-}
+#[cfg(target_arch = "wasm32")]
+mod entry {
+    use peckboard_plugin_sdk::{Plugin, export_plugin};
 
-/// Config parsed in `init` and read by `handle`. The WASM instance is reused
-/// across calls for a loaded plugin, so this static persists between exports.
-static CONFIG: Mutex<Option<ApiConfig>> = Mutex::new(None);
+    struct Api;
 
-/// Snapshot the current config (cheap clone; key lists are tiny).
-fn config_snapshot() -> ApiConfig {
-    CONFIG
-        .lock()
-        .ok()
-        .and_then(|c| c.clone())
-        .unwrap_or_default()
-}
-
-/// `manifest` — declare the plugin's identity (description / version /
-/// source repository, all required by the host and shown on the plugin's
-/// card) plus the hooks handled and the routes owned. The identity fields
-/// come straight from `Cargo.toml` via `CARGO_PKG_*`, so they can't drift
-/// from the crate's own metadata.
-#[plugin_fn]
-pub fn manifest() -> FnResult<String> {
-    let manifest = serde_json::json!({
-        "description": env!("CARGO_PKG_DESCRIPTION"),
-        "version": env!("CARGO_PKG_VERSION"),
-        "repository": env!("CARGO_PKG_REPOSITORY"),
-        "hooks": ["http.request.before"],
-        "http_routes": ROUTES,
-        // The management page this plugin serves at `/plugin-api/v1/admin`,
-        // surfaced by Peckboard as a link in the user dropdown menu, opened in
-        // a sandboxed iframe. The path must stay under `/plugin-api/` or core
-        // drops it.
-        "ui_panels": [
-            { "id": "api-keys", "title": "API Keys", "path": "/plugin-api/v1/admin" }
-        ],
-    });
-    Ok(manifest.to_string())
-}
-
-/// `init` — parse and store the per-plugin config block core passes in.
-/// Returns an `{"ok": ...}` envelope; an unparseable config is reported as
-/// `{"ok": false, "error": ...}` rather than trapping.
-#[plugin_fn]
-pub fn init(config: String) -> FnResult<String> {
-    let trimmed = config.trim();
-    let cfg: ApiConfig = if trimmed.is_empty() || trimmed == "{}" {
-        ApiConfig::default()
-    } else {
-        match serde_json::from_str(trimmed) {
-            Ok(c) => c,
-            Err(e) => {
-                return Ok(serde_json::json!({
-                    "ok": false,
-                    "error": format!("invalid plugin config: {e}"),
-                })
-                .to_string());
-            }
+    impl Plugin for Api {
+        fn handle(hook: String, payload: String) -> Result<String, String> {
+            Ok(super::dispatch_hook(&hook, &payload))
         }
-    };
+    }
 
-    let key_count = cfg.keys.len();
-    *CONFIG.lock().unwrap() = Some(cfg);
-
-    Ok(serde_json::json!({ "ok": true, "keys": key_count }).to_string())
-}
-
-/// The `{ "hook", "payload" }` envelope core passes to `handle`.
-#[derive(Debug, Deserialize)]
-struct HookCall {
-    hook: String,
-    #[serde(default)]
-    payload: serde_json::Value,
+    export_plugin!(Api);
 }
 
 /// `handle` — dispatch on hook name. Returns a `Verdict` JSON string.
-#[plugin_fn]
-pub fn handle(input: String) -> FnResult<String> {
-    let call: HookCall = serde_json::from_str(&input)?;
-
-    match call.hook.as_str() {
-        "http.request.before" => Ok(serve_http(call.payload)),
+fn dispatch_hook(hook: &str, payload: &str) -> String {
+    match hook {
+        "http.request.before" => match serde_json::from_str(payload) {
+            Ok(payload) => serve_http(payload),
+            Err(e) => error_response(400, format!("malformed request: {e}")),
+        },
         // Any other hook: this plugin has no opinion.
-        _ => Ok(serde_json::json!({ "verdict": "skip" }).to_string()),
+        _ => serde_json::json!({ "verdict": "skip" }).to_string(),
+    }
+}
+
+/// The break-glass admin key from Settings, if set and readable. An
+/// ungranted secret (the operator may narrow the grant) or a failed read is
+/// logged and treated as unset: managed keys keep working.
+fn bootstrap_key() -> Option<String> {
+    match host_get_setting(SETTING_BOOTSTRAP) {
+        Ok(serde_json::Value::String(s)) if !s.trim().is_empty() => Some(s.trim().to_string()),
+        Ok(_) => None,
+        Err(e) => {
+            host::log_at(
+                "warn",
+                &format!("api: '{SETTING_BOOTSTRAP}' could not be read, ignoring it: {e}"),
+            );
+            None
+        }
     }
 }
 
@@ -368,18 +256,18 @@ fn is_key_item_path(path: &str) -> bool {
 
 /// Authenticate + scope-check, then run `handler`. Centralizes the 401/403
 /// policy so every protected route enforces it identically. Loads the managed
-/// key set (seeding it from config on first run) for the auth check.
+/// key set and the bootstrap key for the auth check.
 fn guard(
     req: &HttpRequest,
     required_scope: &str,
     handler: impl FnOnce(&HttpRequest) -> String,
 ) -> String {
-    let cfg = config_snapshot();
+    let bootstrap = bootstrap_key();
     let keys = match load_keys() {
         Ok(k) => k,
         Err(e) => return error_response(500, format!("key store error: {e}")),
     };
-    let identity = match authenticate(&cfg, &keys, &req.headers) {
+    let identity = match authenticate(bootstrap.as_deref(), &keys, &req.headers) {
         Some(id) => id,
         None => return unauthorized(),
     };
@@ -394,21 +282,21 @@ fn guard(
 
 /// Resolve the API key a request presents, if any, to an [`Identity`].
 ///
-/// The key may be presented as `Authorization: Bearer <key>` or `X-API-Key:
+/// <key>`. The `bootstrap_admin_key` setting (plaintext) is checked first and
 /// <key>`. The config `bootstrap_admin_key` (plaintext) is checked first and
 /// grants full `[read, write, admin]`; otherwise the presented key is hashed
 /// and matched against the managed set's stored hashes. Returns `None` when
 /// no key is presented or it matches nothing. Comparisons are constant time
 /// and do not short-circuit across the set.
 fn authenticate(
-    cfg: &ApiConfig,
+    bootstrap: Option<&str>,
     keys: &[StoredKey],
     headers: &BTreeMap<String, String>,
 ) -> Option<Identity> {
     let presented = presented_key(headers)?;
 
     // Break-glass bootstrap admin: a plaintext, always-valid full-access key.
-    if let Some(admin) = cfg.bootstrap_admin_key.as_deref() {
+    if let Some(admin) = bootstrap {
         let admin = admin.trim();
         if !admin.is_empty() && constant_time_eq(admin.as_bytes(), presented.as_bytes()) {
             return Some(Identity {
@@ -473,14 +361,14 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 
 /// `GET /plugin-api/v1/health` — liveness, no auth.
 ///
-/// Reports how many keys exist and whether the managed set has been seeded.
-/// This is side-effect free: it does **not** seed (an unauthenticated request
-/// shouldn't trigger a write), so before the first managed access it reports
-/// the config seed count with `"seeded": false`.
+/// Reports how many managed keys exist and whether the key store has been
+/// written yet (`seeded`; kept for clients of the 0.x plugin, which seeded the
+/// store from `config.json`). Side-effect free: an unauthenticated request
+/// never triggers a write.
 fn health() -> String {
     let (keys, seeded) = match host_get_setting(SETTING_KEYS) {
         Ok(serde_json::Value::Array(arr)) => (arr.len(), true),
-        _ => (config_snapshot().keys.len(), false),
+        _ => (0, false),
     };
     ok_response(serde_json::json!({
         "status": "ok",
@@ -637,7 +525,7 @@ fn stored_key_view(k: &StoredKey) -> serde_json::Value {
 
 /// `GET /plugin-api/v1/projects` [read].
 fn list_projects() -> String {
-    match unsafe { peckboard_list_projects("{}".to_string()) } {
+    match host::raw::list_projects("{}") {
         Ok(out) => host_read_response(out),
         Err(e) => error_response(500, format!("host error: {e}")),
     }
@@ -655,7 +543,7 @@ fn list_cards(req: &HttpRequest) -> String {
     }
     let input = serde_json::Value::Object(body).to_string();
 
-    match unsafe { peckboard_list_cards(input) } {
+    match host::raw::list_cards(&input) {
         Ok(out) => host_read_response(out),
         Err(e) => error_response(500, format!("host error: {e}")),
     }
@@ -678,7 +566,7 @@ fn create_card(req: &HttpRequest) -> String {
         return error_response(400, "project_id is required");
     }
 
-    match unsafe { peckboard_create_card(body.to_string()) } {
+    match host::raw::create_card(&body.to_string()) {
         Ok(out) => create_card_response(out),
         Err(e) => error_response(500, format!("host error: {e}")),
     }
@@ -767,83 +655,40 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-// ---- Key store (self-storage host functions) ------------------------------
+// ---- Key store (own settings) ----------------------------------------------
 
-/// Load the managed key set, seeding it from config on first run.
+/// Load the managed key set.
 ///
-/// Reads the [`SETTING_KEYS`] self-storage value. A `null` (unset) value means
-/// the store has never been seeded — [`seed_keys`] migrates the config keys in
-/// and persists them. Otherwise the stored JSON array is parsed.
+/// Reads the [`SETTING_KEYS`] setting. A `null` (unset) value is an empty set
+/// (nothing is written until a key is created); otherwise the stored JSON
+/// array is parsed. Data written by the 0.x plugin is read unchanged.
 fn load_keys() -> Result<Vec<StoredKey>, String> {
     let value = host_get_setting(SETTING_KEYS)?;
     if value.is_null() {
-        return seed_keys();
+        return Ok(Vec::new());
     }
     serde_json::from_value(value).map_err(|e| format!("corrupt managed key store: {e}"))
 }
 
-/// Seed (bootstrap) the managed set from the config `keys` and persist it.
-/// Runs exactly once — afterwards the persisted array (even if empty) is no
-/// longer `null`, so this is not re-entered and config `keys` edits stop
-/// affecting the live set.
-fn seed_keys() -> Result<Vec<StoredKey>, String> {
-    let cfg = config_snapshot();
-    let mut keys: Vec<StoredKey> = Vec::new();
-    let now = now_unix_secs();
-    for ck in &cfg.keys {
-        let secret = ck.key.trim();
-        if secret.is_empty() {
-            continue;
-        }
-        let hash = sha256_hex(secret.as_bytes());
-        // Skip duplicates (same secret listed twice in config).
-        if keys.iter().any(|k| k.hash == hash) {
-            continue;
-        }
-        let id = gen_id(&keys).ok_or("failed to generate key id while seeding")?;
-        keys.push(StoredKey {
-            id,
-            label: ck.label.clone(),
-            // Keep config scopes verbatim; data routes only honour known ones.
-            scopes: ck.scopes.clone(),
-            hash,
-            prefix: mask(secret),
-            created: now,
-        });
-    }
-    save_keys(&keys)?;
-    Ok(keys)
-}
-
-/// Persist the managed key set to self-storage.
+/// Persist the managed key set (the setting is `plugin_writable`). With
+/// `concurrency` 1 there is one instance, so this read-modify-write never
+/// races another call of this plugin.
 fn save_keys(keys: &[StoredKey]) -> Result<(), String> {
     let value = serde_json::to_value(keys).map_err(|e| format!("serialize key set: {e}"))?;
     host_set_setting(SETTING_KEYS, value)
 }
 
 /// Read one of this plugin's own settings; returns the inner value (or
-/// `Value::Null` when unset). Maps an `{"error": ...}` envelope to `Err`.
+/// `Value::Null` when unset). A denial or an `{"error": ...}` reply is `Err`.
 fn host_get_setting(key: &str) -> Result<serde_json::Value, String> {
-    let input = serde_json::json!({ "key": key }).to_string();
-    let out = unsafe { peckboard_get_plugin_setting(input) }.map_err(|e| e.to_string())?;
-    let v: serde_json::Value =
-        serde_json::from_str(&out).map_err(|e| format!("host returned invalid json: {e}"))?;
-    if let Some(err) = v.get("error").and_then(|e| e.as_str()) {
-        return Err(err.to_string());
-    }
+    let v = host::get_plugin_setting(&serde_json::json!({ "key": key }))?;
     Ok(v.get("value").cloned().unwrap_or(serde_json::Value::Null))
 }
 
-/// Write one of this plugin's own settings. Maps an `{"error": ...}` envelope
-/// to `Err`.
+/// Write one of this plugin's own settings. A denial or an `{"error": ...}`
+/// reply is `Err`.
 fn host_set_setting(key: &str, value: serde_json::Value) -> Result<(), String> {
-    let input = serde_json::json!({ "key": key, "value": value }).to_string();
-    let out = unsafe { peckboard_set_plugin_setting(input) }.map_err(|e| e.to_string())?;
-    let v: serde_json::Value =
-        serde_json::from_str(&out).map_err(|e| format!("host returned invalid json: {e}"))?;
-    if let Some(err) = v.get("error").and_then(|e| e.as_str()) {
-        return Err(err.to_string());
-    }
+    host::set_plugin_setting(&serde_json::json!({ "key": key, "value": value }))?;
     Ok(())
 }
 
@@ -877,13 +722,13 @@ fn mask(secret: &str) -> String {
     }
 }
 
-/// `n` cryptographically secure random bytes from the WASI host, or `None` if
-/// the host's RNG reports an error (so callers fail closed rather than emit a
-/// predictable key).
+/// `n` cryptographically secure random bytes from the host (`wasi:random`),
+/// or `None` if the RNG reports an error (so callers fail closed rather than
+/// emit a predictable key).
 fn random_bytes(n: usize) -> Option<Vec<u8>> {
     let mut buf = vec![0u8; n];
-    let rc = unsafe { random_get(buf.as_mut_ptr(), buf.len()) };
-    (rc == 0).then_some(buf)
+    getrandom::fill(&mut buf).ok()?;
+    Some(buf)
 }
 
 /// Generate a new key secret: `pba_` + 24 random bytes (192 bits) as hex.
@@ -904,16 +749,14 @@ fn gen_id(existing: &[StoredKey]) -> Option<String> {
     None
 }
 
-/// Current Unix time in seconds from the WASI realtime clock; `0` if the host
-/// clock reports an error (`created` is display-only, so this degrades to the
-/// epoch rather than failing the request).
+/// Current Unix time in seconds from the host's wall clock (`wasi:clocks`);
+/// `0` if it reads before the epoch (`created` is display-only, so this
+/// degrades to the epoch rather than failing the request).
 fn now_unix_secs() -> i64 {
-    let mut nanos: u64 = 0;
-    let rc = unsafe { clock_time_get(0, 0, &mut nanos) };
-    if rc != 0 {
-        return 0;
-    }
-    (nanos / 1_000_000_000) as i64
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
 }
 
 /// Format Unix seconds as an RFC 3339 / ISO 8601 UTC string
@@ -1060,12 +903,6 @@ fn unauthorized() -> String {
         },
     })
     .to_string()
-}
-
-/// `shutdown` — teardown hook. Nothing to clean up.
-#[plugin_fn]
-pub fn shutdown() -> FnResult<String> {
-    Ok("{}".to_string())
 }
 
 /// The management UI page markup served at `GET /plugin-api/v1/admin`.
@@ -1337,12 +1174,5 @@ const ADMIN_JS: &str = r##"(function(){
 })();
 "##;
 
-// NOTE: this crate compiles only to `wasm32-unknown-unknown` — the
-// `#[plugin_fn]` / `#[host_fn]` exports and the WASI imports reference host
-// functions that don't link on the host target, so there is no native
-// `cargo test`. The auth/scope/dispatch and key-management behaviour is
-// verified end to end against a real loaded plugin via the curl matrix in this
-// card's handoff (no-key→401, wrong-scope→403, valid read→200, valid write→201,
-// health unauthenticated, non-admin→403 on /keys, admin create→secret once,
-// new key works on data routes, revoke→401), and the self-storage host
-// functions are unit-tested in `peckboard/src/plugin/host.rs`.
+#[cfg(test)]
+mod tests;

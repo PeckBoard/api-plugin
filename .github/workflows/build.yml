@@ -1,8 +1,7 @@
 name: build
 
-# Build, lint, and format-check the WASM plugin on every push and PR.
-# Self-contained: depends only on this repo's Cargo manifest, not on the
-# peckboard core repo.
+# Format, lint and unit-test the plugin on every push and PR. The component
+# build, pack and check run in release.yml (the SDK's reusable workflow).
 on:
   push:
     branches: ["**"]
@@ -26,7 +25,7 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
-          targets: wasm32-unknown-unknown
+          targets: wasm32-wasip2
 
       - name: Cache cargo registry and target
         uses: actions/cache@v4
@@ -44,14 +43,9 @@ jobs:
         run: cargo fmt --check
 
       - name: Clippy
-        run: cargo clippy --all-targets -- -D warnings
+        run: |
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo clippy --locked --release --target wasm32-wasip2 -- -D warnings
 
-      - name: Build WASM (release)
-        run: cargo build --target wasm32-unknown-unknown --release
-
-      - name: Upload WASM artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: peckboard_api_plugin-wasm
-          path: target/wasm32-unknown-unknown/release/peckboard_api_plugin.wasm
-          if-no-files-found: error
+      - name: Unit tests
+        run: cargo test --locked
