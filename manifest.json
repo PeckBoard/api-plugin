@@ -1,7 +1,7 @@
 {
   "id": "api",
   "name": "Public API",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Public, API-key-authenticated HTTP surface for Peckboard, served as a WASM plugin.",
   "concurrency": 1,
   "capabilities": ["settings", "secrets", "cards", "projects"],

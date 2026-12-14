@@ -361,21 +361,14 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 
 /// `GET /plugin-api/v1/health` — liveness, no auth.
 ///
-/// Reports how many managed keys exist and whether the key store has been
-/// written yet (`seeded`; kept for clients of the 0.x plugin, which seeded the
-/// store from `config.json`). Side-effect free: an unauthenticated request
-/// never triggers a write.
+/// A plain status: nothing about the key store (neither how many managed keys
+/// exist nor whether any was ever written), since anyone can call it. Makes no
+/// host call, so an unauthenticated request never reads or writes a setting.
 fn health() -> String {
-    let (keys, seeded) = match host_get_setting(SETTING_KEYS) {
-        Ok(serde_json::Value::Array(arr)) => (arr.len(), true),
-        _ => (0, false),
-    };
     ok_response(serde_json::json!({
         "status": "ok",
         "plugin": "api",
         "version": env!("CARGO_PKG_VERSION"),
-        "keys": keys,
-        "seeded": seeded,
     }))
 }
 

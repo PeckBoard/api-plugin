@@ -88,19 +88,19 @@ fn with_bootstrap(f: &mut Fake) {
 }
 
 #[test]
-fn health_is_public_and_writes_nothing() {
+fn health_is_public_and_touches_no_setting() {
     let state = fake(|_| {});
     let (status, _, body) = call("GET", "/plugin-api/v1/health", None, "");
     assert_eq!(status, 200);
-    assert_eq!(body["keys"], 0);
-    assert_eq!(body["seeded"], false);
-    assert!(
-        state
-            .borrow()
-            .calls
-            .iter()
-            .all(|(n, _)| n != "set_plugin_setting")
+    assert_eq!(
+        body,
+        serde_json::json!({
+            "status": "ok",
+            "plugin": "api",
+            "version": env!("CARGO_PKG_VERSION"),
+        })
     );
+    assert!(state.borrow().calls.is_empty(), "health made a host call");
     mock::clear();
 }
 
@@ -142,9 +142,11 @@ fn bootstrap_key_mints_a_scoped_key_stored_hashed() {
     assert_eq!(call("GET", "/plugin-api/v1/keys", Some(&secret), "").0, 403);
 
     let (status, _, health) = call("GET", "/plugin-api/v1/health", None, "");
-    assert_eq!(
-        (status, health["keys"].as_u64(), health["seeded"].as_bool()),
-        (200, Some(1), Some(true))
+    assert_eq!(status, 200);
+    let health = health.as_object().unwrap();
+    assert!(
+        !health.contains_key("keys") && !health.contains_key("seeded"),
+        "health discloses the key store: {health:?}"
     );
     mock::clear();
 }

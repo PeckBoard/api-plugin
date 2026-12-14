@@ -14,7 +14,7 @@ scope the route requires (see [Authentication](#authentication)).
 
 | Method & path      | Scope   | Backed by (host function, capability) | Description                                         |
 | ------------------ | ------- | ------------------------------------- | --------------------------------------------------- |
-| `GET    /health`   | —       | own settings (`settings`)             | Liveness. No auth.                                  |
+| `GET    /health`   | —       | none                                  | Liveness. No auth.                                  |
 | `GET    /projects` | `read`  | `list-projects` (`projects`)          | List all projects.                                  |
 | `GET    /cards`    | `read`  | `list-cards` (`cards`)                | List cards. Optional `?project_id=&step=` filters.  |
 | `POST   /cards`    | `write` | `create-card` (`cards`)               | Create a card. JSON body (see below).               |
@@ -186,11 +186,11 @@ with `dist/api.wasm`; grant it at consent. Then:
 
 ```bash
 curl http://<host>:<port>/plugin-api/v1/health
-# {"status":"ok","plugin":"api","version":"1.0.0","keys":0,"seeded":false}
+# {"status":"ok","plugin":"api","version":"1.0.1"}
 ```
 
-`keys` is how many managed keys exist; `seeded` is whether the key store has
-been written yet.
+**Changed in 1.0.1.** `/health` is public, so it no longer reports `keys` (how
+many managed keys exist) or `seeded` (whether the key store was ever written).
 
 ## Tests
 
