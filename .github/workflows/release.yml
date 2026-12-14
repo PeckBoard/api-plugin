@@ -11,4 +11,5 @@ jobs:
     uses: PeckBoard/peckboard/.github/workflows/build-plugin.yml@plugin-sdk-v1.0.0-rc.4
     with:
       sdk-tag: plugin-sdk-v1.0.0-rc.4
+      sdk-commit: 8941614c8d598e1cfda4f9cd7462c794d71c50d5
       language: rust
