@@ -8,7 +8,7 @@ permissions:
   contents: write
 jobs:
   build:
-    uses: PeckBoard/peckboard/.github/workflows/build-plugin.yml@plugin-sdk-v1.0.0-rc.2
+    uses: PeckBoard/peckboard/.github/workflows/build-plugin.yml@plugin-sdk-v1.0.0-rc.3
     with:
-      sdk-tag: plugin-sdk-v1.0.0-rc.2
+      sdk-tag: plugin-sdk-v1.0.0-rc.3
       language: rust
