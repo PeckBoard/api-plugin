@@ -8,7 +8,7 @@ permissions:
   contents: write
 jobs:
   build:
-    uses: PeckBoard/peckboard/.github/workflows/build-plugin.yml@plugin-sdk-v1.0.0-rc.4
+    uses: PeckBoard/peckboard/.github/workflows/build-plugin.yml@f9e63edc6aec267dd38021bc95e77def0d3ad05e # after plugin-sdk-v1.0.0-rc.4
     with:
       sdk-tag: plugin-sdk-v1.0.0-rc.4
       sdk-commit: 8941614c8d598e1cfda4f9cd7462c794d71c50d5
