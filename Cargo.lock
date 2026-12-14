@@ -179,7 +179,7 @@ dependencies = [
 [[package]]
 name = "peckboard-plugin-sdk"
 version = "1.0.0-rc.1"
-source = "git+https://github.com/PeckBoard/peckboard?tag=plugin-sdk-v1.0.0-rc.3#e758d0f43e4ca7f770cab7a46927ffe6ff8d6939"
+source = "git+https://github.com/PeckBoard/peckboard?tag=plugin-sdk-v1.0.0-rc.4#8941614c8d598e1cfda4f9cd7462c794d71c50d5"
 dependencies = [
  "serde",
  "serde_json",
